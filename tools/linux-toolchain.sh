@@ -6,6 +6,7 @@ set -euo pipefail
 src="$1"; shim="$2"
 mkdir -p "$shim/bin"
 echo "== Toolchain layout (3 levels) =="
+for d in "$src"/*/pi32v2/bin "$src"/*/common/bin; do echo "-- $d"; ls "$d" 2>/dev/null | tr '\n' ' '; echo; done
 find "$src" -maxdepth 3 -type d | sort | head -60
 # Prefer files inside a pi32v2 folder, then any match.
 pick() {
@@ -33,9 +34,17 @@ link() { # <shim name> <candidate names...>
 link clang.exe clang
 link pi32v2-ld.exe pi32v2-ld 'pi32v2*-ld' ld.lld ld
 link LLVMgold.dll LLVMgold.so
-link llvm-nm.exe llvm-nm
-link llvm-objcopy.exe llvm-objcopy
-link llvm-ar.exe llvm-ar || true
+# nm/objcopy only read ELF files, so the runner's own LLVM tools also work.
+system_tool() { # <shim name> <tool>
+  local t
+  for t in "$2" "$2-18" "$2-17" "$2-16" "$2-15" "$2-14"; do
+    if command -v "$t" >/dev/null; then ln -sf "$(command -v "$t")" "$shim/bin/$1"; echo "$1 -> $(command -v "$t") (system)"; return 0; fi
+  done
+  return 1
+}
+link llvm-nm.exe llvm-nm nm || system_tool llvm-nm.exe llvm-nm
+link llvm-objcopy.exe llvm-objcopy objcopy || system_tool llvm-objcopy.exe llvm-objcopy
+link llvm-ar.exe llvm-ar ar || true
 # clang finds its built-in headers next to the real executable; also expose them here.
 clang_dir=$(dirname "$(readlink -f "$shim/bin/clang.exe")")
 if [ -d "$clang_dir/../lib" ]; then ln -sfn "$(readlink -f "$clang_dir/../lib")" "$shim/lib"; fi

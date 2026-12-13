@@ -12,6 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install JieLi Linux toolchain
         run: |
+          sudo apt-get install -y -q llvm >/dev/null || true
           mkdir -p ~/.jieli
           curl -fL --retry 3 https://pkgman.jieliapp.com/s/linux-toolchain | tar -xJ -C ~/.jieli
           bash tools/linux-toolchain.sh ~/.jieli ~/fm1-toolchain
