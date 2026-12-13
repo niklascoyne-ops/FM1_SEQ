@@ -21,14 +21,14 @@ so you can always flash back to the official firmware from the workbench.
 | Control | What it does |
 |---|---|
 | Keys | Hold notes to arpeggiate (starts automatically) |
-| SELECT encoder | Page: 1 STEPS, 2 ARP, 3 CLOCK, 4 MIDI, 5 CC |
+| SELECT encoder | Page: 1 STEPS, 2 ARP, 3 CLOCK, 4 MIDI, 5 CC, 6 KEYS |
 | K1–K4 | The four values at the bottom of the screen |
 | The other two encoders | Move the step cursor |
 | PLAY | Start/stop (internal clock) |
 | ARP | Latch on/off: notes keep playing after you let go |
 | SEQ | Keys mode: NOTES (play chords) or STEPS (white keys toggle steps 1–16) |
-| OCT− / OCT+ | Keyboard octave; in STEPS mode, previous/next lane |
-| HOME / EDIT / GLO / SCL / LFO | Jump to STEPS / ARP / CLOCK / MIDI / CC page |
+| OCT− / OCT+ | Move the keyboard an octave; in STEPS mode, previous/next lane |
+| HOME / EDIT / GLO / SCL / LFO / ENV | Jump to STEPS / ARP / CLOCK / MIDI / CC / KEYS page |
 | REC | Randomize the current lane |
 | FX | Reset the current lane |
 | MASTER | Volume of the FM-1's own sound (if SOUND is on) |
@@ -47,6 +47,9 @@ so you can always flash back to the official firmware from the workbench.
 - **CC:** CC NUM (which controller, default 74), SEND (on/off), VALUE (this step).
   The CC lane sends its value on every step, also on rests, on the OUT channel;
   repeated values are skipped.
+- **KEYS:** LOW KEY (the note of the lowest key, default C2 = MIDI 48; K1 moves
+  by semitones, K2 by octaves), HIGH KEY (shown), KEYS mode (NOTE/STEP).
+  Note names follow Ableton Live (MIDI 60 = C3).
 
 ## Build in the cloud (GitHub, no Windows needed)
 

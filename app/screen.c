@@ -5,16 +5,17 @@
  * a 16-step pattern and sends the result out over USB/BLE MIDI.
  *
  * Controls
- *   SELECT encoder     page: STEPS / ARP / CLOCK / MIDI / CC
+ *   SELECT encoder     page: STEPS / ARP / CLOCK / MIDI / CC / KEYS
  *   K1..K4             the four values shown at the bottom of the screen
  *   other 2 encoders   move the step cursor
  *   PLAY               start/stop (internal clock); playing a key also starts it
  *   ARP                latch on/off
  *   SEQ                keys mode: NOTES (play chords) / STEPS (white keys = steps 1-16)
- *   OCT- / OCT+        keyboard octave (NOTES mode) or previous/next lane (STEPS mode)
+ *   OCT- / OCT+        move the keyboard an octave (NOTES mode) or previous/next lane (STEPS mode)
  *   HOME               back to the STEPS page
  *   REC                randomize the current lane     FX   reset the current lane
- *   EDIT / GLO / SCL / LFO   jump to ARP / CLOCK / MIDI / CC page
+ *   EDIT / GLO / SCL / LFO / ENV   jump to ARP / CLOCK / MIDI / CC / KEYS page
+ *   Note names follow Ableton Live: MIDI note 60 = C3.
  */
 #include "instrument.h"
 #include "fm1_engine_control.h"
@@ -26,7 +27,7 @@ static void sa_out(struct steparp *a, uint8_t status, uint8_t d1, uint8_t d2, un
 
 enum { OCT_DOWN, OCT_UP, FX, SCL, ENV, LFO, EDIT, GLO, HOME, SAVE, ARP, SEQ, PLAY, REC };
 #define BUTTON(b) (1U << (b))
-enum { PAGE_STEPS, PAGE_ARP, PAGE_CLOCK, PAGE_MIDI, PAGE_CC, PAGES };
+enum { PAGE_STEPS, PAGE_ARP, PAGE_CLOCK, PAGE_MIDI, PAGE_CC, PAGE_KEYS, PAGES };
 enum { BACK = 0x0000, PANEL = 0x18e3, TEXT = 0xef5d, ACCENT = 0x07ff, DIM = 0x738e,
        GREEN = 0x07e0, AMBER = 0xfd20, FAINT = 0x2945 };
 static const uint16_t lane_color[SA_LANES] = {0x07e0, 0x3c9f, 0x07bf, 0xfd20, 0xac9f, 0xed18, 0xfba5, 0xffe0};
@@ -35,12 +36,13 @@ static const char *const lane_long[SA_LANES] = {"ON/OFF", "VELOCITY", "GATE", "C
 static const char *const rate_names[SA_RATES] = {"1/4", "1/8", "1/8T", "1/16", "16T", "1/32"};
 static const char *const dir_names[SA_DIRS] = {"UP", "DOWN", "UPDN", "DNUP", "RAND", "PLAY", "CHRD"};
 static const char *const clock_names[3] = {"AUTO", "INT", "EXT"};
-static const char *const page_names[PAGES] = {"1/5 STEPS", "2/5 ARP", "3/5 CLOCK", "4/5 MIDI", "5/5 CC"};
+static const char *const page_names[PAGES] = {"1/6 STEPS", "2/6 ARP", "3/6 CLOCK", "4/6 MIDI", "5/6 CC", "6/6 KEYS"};
 static const uint8_t white_keys[16] = {0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26};
 
 static struct steparp arp;
 static unsigned page, lane = SA_VEL, cursor, step_keys, sound, out_ports;
-static int octave;
+enum { KEY_LOW_DEFAULT = 48, KEY_COUNT = 27 }; /* 48 = C2 in Ableton's naming */
+static int key_low = KEY_LOW_DEFAULT;
 static uint8_t key_note[27];
 static uint32_t previous_buttons, previous_keys, led_cache, button_led_cache;
 static const char *notice;
@@ -221,7 +223,7 @@ static void note_name(unsigned note, char *out)
     unsigned pitch = note % 12, n = 0;
     out[n++] = names[pitch * 2];
     if (names[pitch * 2 + 1] == '#') out[n++] = '#';
-    decimal(out + n, (int)(note / 12) - 1);
+    decimal(out + n, (int)(note / 12) - 2); /* Ableton: 60 = C3 */
 }
 static void knob(unsigned col, const char *label, const char *value, uint16_t color)
 {
@@ -250,6 +252,12 @@ static void footer(void)
         decimal(v[0], arp.bpm);
         knob(0, "BPM", v[0], ACCENT); knob(1, "SOURCE", clock_names[arp.clock_source], lane_color[2]);
         knob(2, "CLK OUT", arp.clock_out ? "ON" : "OFF", lane_color[4]); knob(3, "LATCH", arp.latch ? "ON" : "OFF", AMBER);
+        break;
+    case PAGE_KEYS:
+        note_name((unsigned)key_low, v[0]); decimal(v[1], key_low);
+        note_name((unsigned)(key_low + KEY_COUNT - 1), v[2]);
+        knob(0, "LOW KEY", v[0], ACCENT); knob(1, "NOTE NR", v[1], lane_color[2]);
+        knob(2, "HIGH KEY", v[2], DIM); knob(3, "KEYS", step_keys ? "STEP" : "NOTE", AMBER);
         break;
     case PAGE_CC:
         decimal(v[0], arp.cc_number);
@@ -332,10 +340,10 @@ static void screen_update(uint32_t now)
 {
     if (notice && (int32_t)(now - notice_until) >= 0) notice = NULL;
     /* Everything shown on screen, so a change marks the screen dirty. */
-    struct { unsigned page, lane, cursor, step_keys, sound, ports, tempo, play, notes_n;
+    struct { unsigned page, lane, cursor, step_keys, sound, ports, tempo, play, notes_n; int key_low;
              uint8_t notes[SA_HELD]; const char *notice; uint8_t settings[14]; int16_t lanes[SA_LANES][SA_STEPS]; } v;
     memset(&v, 0, sizeof v);
-    v.page = page; v.lane = lane; v.cursor = cursor; v.step_keys = step_keys; v.sound = sound;
+    v.key_low = key_low; v.page = page; v.lane = lane; v.cursor = cursor; v.step_keys = step_keys; v.sound = sound;
     v.ports = out_ports; v.tempo = sa_tempo(&arp) | (arp.external << 16);
     v.play = arp.running | (arp.running ? (unsigned)arp.play_step << 1 : 0);
     unsigned n; const uint8_t *notes = sa_notes(&arp, &n);
@@ -371,7 +379,7 @@ static void leds(uint32_t now)
     } else {
         unsigned n; const uint8_t *notes = sa_notes(&arp, &n);
         for (unsigned key = 0; key < 27; ++key) {
-            int note = 53 + (int)key + 12 * octave;
+            int note = key_low + (int)key;
             for (unsigned i = 0; i < n; ++i) if (notes[i] == note) bits |= 1U << key;
         }
     }
@@ -381,7 +389,8 @@ static void leds(uint32_t now)
     led_cache = bits;
     bits = (arp.running << PLAY) | (arp.latch << ARP) | (step_keys << SEQ) | ((page == PAGE_STEPS) << HOME)
          | ((page == PAGE_ARP) << EDIT) | ((page == PAGE_CLOCK) << GLO) | ((page == PAGE_MIDI) << SCL) | ((page == PAGE_CC) << LFO)
-         | ((!step_keys && octave < 0) << OCT_DOWN) | ((!step_keys && octave > 0) << OCT_UP);
+         | ((page == PAGE_KEYS) << ENV)
+         | ((!step_keys && key_low < KEY_LOW_DEFAULT) << OCT_DOWN) | ((!step_keys && key_low > KEY_LOW_DEFAULT) << OCT_UP);
     changed = bits ^ button_led_cache;
     for (unsigned b = 0; b < 14; ++b)
         if (changed & (1U << b)) fm1_led_set(b, (bits >> b) & 1U);
@@ -432,6 +441,11 @@ static void edit_value(const int16_t *k, uint32_t now)
         if (k[2]) { if (arp.running && arp.clock_out && k[2] < 0) sa_out(&arp, 0xfc, 0, 0, 1); arp.clock_out = k[2] > 0; }
         if (k[3]) sa_set_latch(&arp, k[3] > 0);
         break;
+    case PAGE_KEYS:
+        /* K1 moves in semitones, K2 in octaves. */
+        if (k[0] || k[1]) key_low = sa_clamp(key_low + k[0] + 12 * k[1], 0, 127 - (KEY_COUNT - 1));
+        if (k[3]) step_keys = k[3] > 0;
+        break;
     case PAGE_CC:
         if (k[0]) arp.cc_number = (uint8_t)bump(arp.cc_number, k[0], 1, 0, 127);
         if (k[1]) { arp.cc_enabled = k[1] > 0; arp.cc_last = 0xff; }
@@ -463,13 +477,14 @@ static void apply_controls(const struct fm1_controls *c, uint32_t now)
     if (pressed & BUTTON(GLO)) page = PAGE_CLOCK;
     if (pressed & BUTTON(SCL)) page = PAGE_MIDI;
     if (pressed & BUTTON(LFO)) { page = PAGE_CC; lane = SA_CC; }
+    if (pressed & BUTTON(ENV)) page = PAGE_KEYS;
     if (pressed & BUTTON(REC)) { sa_lane_randomize(&arp, lane); page = PAGE_STEPS; say("LANE RANDOMIZED", now); }
     if (pressed & BUTTON(FX)) { sa_lane_reset(&arp, lane); page = PAGE_STEPS; say("LANE RESET", now); }
     if (pressed & BUTTON(SAVE)) say("SAVING COMES IN A LATER VERSION", now);
     int oct = (int)((pressed >> OCT_UP) & 1U) - (int)((pressed >> OCT_DOWN) & 1U);
     if (oct) {
         if (step_keys) { lane = (unsigned)sa_clamp((int)lane + oct, 0, SA_LANES - 1); page = PAGE_STEPS; }
-        else octave = sa_clamp(octave + oct, -3, 3);
+        else key_low = sa_clamp(key_low + 12 * oct, 0, 127 - (KEY_COUNT - 1));
     }
 
     /* Keys. Releases always use the note that was pressed. */
@@ -484,7 +499,7 @@ static void apply_controls(const struct fm1_controls *c, uint32_t now)
                 if (i >= arp.length) arp.length = (uint8_t)(i + 1);
             }
         } else {
-            int note = sa_clamp(53 + (int)key + 12 * octave, 0, 127);
+            int note = sa_clamp(key_low + (int)key, 0, 127);
             key_note[key] = (uint8_t)note;
             sa_note_in(&arp, 1, (unsigned)note, now);
         }
@@ -513,7 +528,7 @@ void groove_screen_init(void)
     ble_sink = ble_keep[(fm1_millis() & 0x7fffffffU) % (sizeof ble_keep / sizeof ble_keep[0])];
     sa_init(&arp);
     arp.rng ^= fm1_millis() * 2654435761U;
-    page = PAGE_STEPS; lane = SA_VEL; cursor = 0; step_keys = 0; sound = 0; octave = 0;
+    page = PAGE_STEPS; lane = SA_VEL; cursor = 0; step_keys = 0; sound = 0; key_low = KEY_LOW_DEFAULT;
     unsigned available = fm1_midi_output_ports();
     out_ports = (available & (1U << FM1_MIDI_USB)) ? (1U << FM1_MIDI_USB) : available;
     memset(key_note, 0xff, sizeof key_note);
