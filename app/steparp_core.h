@@ -9,16 +9,16 @@
 #include <string.h>
 
 enum { SA_STEPS = 16, SA_HELD = 16, SA_QUEUE = 96 };
-enum { SA_ON, SA_VEL, SA_GATE, SA_CHANCE, SA_TRANS, SA_OCT, SA_RATCH, SA_LANES };
+enum { SA_ON, SA_VEL, SA_GATE, SA_CHANCE, SA_TRANS, SA_OCT, SA_RATCH, SA_CC, SA_LANES };
 enum { SA_UP, SA_DOWN, SA_UPDOWN, SA_DOWNUP, SA_RANDOM, SA_PLAYED, SA_CHORD, SA_DIRS };
 enum { SA_RATE_4, SA_RATE_8, SA_RATE_8T, SA_RATE_16, SA_RATE_16T, SA_RATE_32, SA_RATES };
 enum { SA_CLOCK_AUTO, SA_CLOCK_INT, SA_CLOCK_EXT };
 enum { SA_EV_ON, SA_EV_OFF, SA_EV_STEP };
 
-static const int16_t sa_lane_min[SA_LANES] = {0, 1, 5, 0, -24, -3, 1};
-static const int16_t sa_lane_max[SA_LANES] = {1, 127, 200, 100, 24, 3, 4};
-static const int16_t sa_lane_def[SA_LANES] = {1, 100, 50, 100, 0, 0, 1};
-static const int16_t sa_lane_inc[SA_LANES] = {1, 1, 5, 5, 1, 1, 1};
+static const int16_t sa_lane_min[SA_LANES] = {0, 1, 5, 0, -24, -3, 1, 0};
+static const int16_t sa_lane_max[SA_LANES] = {1, 127, 200, 100, 24, 3, 4, 127};
+static const int16_t sa_lane_def[SA_LANES] = {1, 100, 50, 100, 0, 0, 1, 64};
+static const int16_t sa_lane_inc[SA_LANES] = {1, 1, 5, 5, 1, 1, 1, 1};
 static const uint8_t sa_rate_clocks[SA_RATES] = {24, 12, 8, 6, 4, 3};
 
 struct sa_event { uint32_t due; uint16_t gate; uint8_t type, note, vel, gen; };
@@ -29,6 +29,7 @@ struct steparp {
     uint8_t length, rate, dir, range, swing, latch;
     uint8_t out_channel, in_channel; /* out 0..15; in 0 = omni, 1..16 */
     uint8_t clock_source, clock_out;
+    uint8_t cc_number, cc_enabled, cc_last; /* CC lane: controller number, on/off, last value sent */
     uint16_t bpm;
     /* Notes coming in. */
     uint8_t held[SA_HELD], held_n;
@@ -74,6 +75,7 @@ static void sa_lane_randomize(struct steparp *a, unsigned lane)
         case SA_CHANCE: v = (r % 3) ? 100 : 5 * (8 + (int)(r % 11)); break;
         case SA_TRANS: { static const int8_t t[8] = {0, 0, 0, 12, -12, 7, 5, 3}; v = t[r % 8]; break; }
         case SA_OCT: v = (r % 4) ? 0 : ((r >> 8) & 1) ? 1 : -1; break;
+        case SA_CC: v = (int)(r % 128); break;
         default: v = (r % 5) ? 1 : 2 + (int)((r >> 8) % 3); break;
         }
         a->lane[lane][s] = (int16_t)sa_clamp(v, lo, hi);
@@ -89,6 +91,7 @@ static void sa_init(struct steparp *a)
     a->lane[SA_ON][7] = a->lane[SA_ON][15] = 0;
     a->length = 16; a->rate = SA_RATE_16; a->dir = SA_UP; a->range = 1; a->swing = 50;
     a->bpm = 120; a->clock_source = SA_CLOCK_AUTO;
+    a->cc_number = 74; a->cc_last = 0xff; /* CC 74 is often filter cutoff */
     a->rng = 0x1234567U;
 }
 
@@ -192,6 +195,14 @@ static void sa_play_step(struct steparp *a, unsigned index, uint32_t due)
 {
     a->play_step = (uint8_t)index;
     a->flash = 1;
+    /* The CC lane runs on every step, also rests, like a modulation lane. */
+    if (a->cc_enabled) {
+        uint8_t value = (uint8_t)a->lane[SA_CC][index];
+        if (value != a->cc_last) {
+            sa_out(a, (uint8_t)(0xb0 | a->out_channel), a->cc_number, value, 3);
+            a->cc_last = value;
+        }
+    }
     if (!a->lane[SA_ON][index]) return;
     unsigned n;
     (void)sa_notes(a, &n);
@@ -234,7 +245,7 @@ static void sa_boundary(struct steparp *a, uint32_t due)
 static void sa_start(struct steparp *a, uint32_t now, unsigned automatic)
 {
     a->running = 1; a->auto_started = (uint8_t)automatic;
-    a->boundaries = 0; a->pos = 0; a->clocks = 0;
+    a->boundaries = 0; a->pos = 0; a->clocks = 0; a->cc_last = 0xff;
     a->next_ms = now; a->next_frac = 0;
     a->out_next_ms = now; a->out_frac = 0;
     if (!a->external && a->clock_out) sa_out(a, 0xfa, 0, 0, 1);

@@ -5,7 +5,7 @@
  * a 16-step pattern and sends the result out over USB/BLE MIDI.
  *
  * Controls
- *   SELECT encoder     page: STEPS / ARP / CLOCK / MIDI
+ *   SELECT encoder     page: STEPS / ARP / CLOCK / MIDI / CC
  *   K1..K4             the four values shown at the bottom of the screen
  *   other 2 encoders   move the step cursor
  *   PLAY               start/stop (internal clock); playing a key also starts it
@@ -14,7 +14,7 @@
  *   OCT- / OCT+        keyboard octave (NOTES mode) or previous/next lane (STEPS mode)
  *   HOME               back to the STEPS page
  *   REC                randomize the current lane     FX   reset the current lane
- *   EDIT / GLO / SCL   jump to ARP / CLOCK / MIDI page
+ *   EDIT / GLO / SCL / LFO   jump to ARP / CLOCK / MIDI / CC page
  */
 #include "instrument.h"
 #include "fm1_engine_control.h"
@@ -26,16 +26,16 @@ static void sa_out(struct steparp *a, uint8_t status, uint8_t d1, uint8_t d2, un
 
 enum { OCT_DOWN, OCT_UP, FX, SCL, ENV, LFO, EDIT, GLO, HOME, SAVE, ARP, SEQ, PLAY, REC };
 #define BUTTON(b) (1U << (b))
-enum { PAGE_STEPS, PAGE_ARP, PAGE_CLOCK, PAGE_MIDI, PAGES };
+enum { PAGE_STEPS, PAGE_ARP, PAGE_CLOCK, PAGE_MIDI, PAGE_CC, PAGES };
 enum { BACK = 0x0000, PANEL = 0x18e3, TEXT = 0xef5d, ACCENT = 0x07ff, DIM = 0x738e,
        GREEN = 0x07e0, AMBER = 0xfd20, FAINT = 0x2945 };
-static const uint16_t lane_color[SA_LANES] = {0x07e0, 0x3c9f, 0x07bf, 0xfd20, 0xac9f, 0xed18, 0xfba5};
-static const char *const lane_short[SA_LANES] = {"ON", "VEL", "GATE", "PROB", "TRNS", "OCT", "RTCH"};
-static const char *const lane_long[SA_LANES] = {"ON/OFF", "VELOCITY", "GATE", "CHANCE", "TRANSPOSE", "OCTAVE", "RATCHET"};
+static const uint16_t lane_color[SA_LANES] = {0x07e0, 0x3c9f, 0x07bf, 0xfd20, 0xac9f, 0xed18, 0xfba5, 0xffe0};
+static const char *const lane_short[SA_LANES] = {"ON", "VEL", "GATE", "PROB", "TRNS", "OCT", "RTCH", "CC"};
+static const char *const lane_long[SA_LANES] = {"ON/OFF", "VELOCITY", "GATE", "CHANCE", "TRANSPOSE", "OCTAVE", "RATCHET", "CC VALUE"};
 static const char *const rate_names[SA_RATES] = {"1/4", "1/8", "1/8T", "1/16", "16T", "1/32"};
 static const char *const dir_names[SA_DIRS] = {"UP", "DOWN", "UPDN", "DNUP", "RAND", "PLAY", "CHRD"};
 static const char *const clock_names[3] = {"AUTO", "INT", "EXT"};
-static const char *const page_names[PAGES] = {"1/4 STEPS", "2/4 ARP", "3/4 CLOCK", "4/4 MIDI"};
+static const char *const page_names[PAGES] = {"1/5 STEPS", "2/5 ARP", "3/5 CLOCK", "4/5 MIDI", "5/5 CC"};
 static const uint8_t white_keys[16] = {0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26};
 
 static struct steparp arp;
@@ -97,7 +97,8 @@ static void sa_out(struct steparp *a, uint8_t status, uint8_t d1, uint8_t d2, un
 {
     (void)a;
     /* Optional: also play the FM-1's own sound (track 1, MIDI channel 1). */
-    if (sound && status < 0xf0) {
+    unsigned kind = status & 0xf0U;
+    if (sound && (kind == 0x80 || kind == 0x90 || (kind == 0xb0 && d1 == 123))) {
         uint8_t local[3] = {(uint8_t)(status & 0xf0U), d1, d2};
         (void)fm1_midi_post(local, bytes);
     }
@@ -250,6 +251,12 @@ static void footer(void)
         knob(0, "BPM", v[0], ACCENT); knob(1, "SOURCE", clock_names[arp.clock_source], lane_color[2]);
         knob(2, "CLK OUT", arp.clock_out ? "ON" : "OFF", lane_color[4]); knob(3, "LATCH", arp.latch ? "ON" : "OFF", AMBER);
         break;
+    case PAGE_CC:
+        decimal(v[0], arp.cc_number);
+        lane_value(SA_CC, arp.lane[SA_CC][cursor], v[2]);
+        knob(0, "CC NUM", v[0], lane_color[SA_CC]); knob(1, "SEND", arp.cc_enabled ? "ON" : "OFF", ACCENT);
+        knob(2, "VALUE", v[2], lane_color[SA_CC]); knob(3, "", "", BACK);
+        break;
     default:
         decimal(v[0], arp.out_channel + 1);
         if (arp.in_channel) decimal(v[1], arp.in_channel); else strcpy(v[1], "ALL");
@@ -258,16 +265,18 @@ static void footer(void)
         break;
     }
 }
+static unsigned shown_lane(void) { return page == PAGE_CC ? (unsigned)SA_CC : lane; }
 static void grid(void)
 {
-    int lo = sa_lane_min[lane], hi = sa_lane_max[lane];
+    unsigned shown = shown_lane();
+    int lo = sa_lane_min[shown], hi = sa_lane_max[shown];
     unsigned bipolar = lo < 0, top = 46, height = 120, mid = top + height / 2;
     for (unsigned s = 0; s < SA_STEPS; ++s) {
         unsigned x = 8 + s * 14;
         if (s >= arp.length) { fill(x + 4, mid - 2, 4, 4, FAINT); continue; }
-        int v = arp.lane[lane][s];
+        int v = arp.lane[shown][s];
         unsigned enabled = arp.lane[SA_ON][s] != 0;
-        uint16_t color = (lane == SA_ON || enabled) ? lane_color[lane] : DIM;
+        uint16_t color = (shown == SA_ON || shown == SA_CC || enabled) ? lane_color[shown] : DIM;
         fill(x, top, 12, height, PANEL);
         if (bipolar) {
             int span = hi; /* symmetric lanes */
@@ -277,7 +286,7 @@ static void grid(void)
             else if (v < 0) fill(x, mid + 1, 12, h, color);
         } else {
             unsigned h = (unsigned)((v - lo) * (int)height / (hi - lo));
-            if (lane != SA_ON && h < 2) h = 2;
+            if (shown != SA_ON && h < 2) h = 2;
             if (h) fill(x, top + height - h, 12, h, color);
         }
         if (arp.running && s == arp.play_step) fill(x, 40, 12, 4, GREEN);
@@ -300,9 +309,10 @@ static void render_band(void)
     text(190, 26, step_keys ? "K:STEP" : "K:NOTE", 1, step_keys ? AMBER : DIM);
     grid();
     /* Info line: current lane/step and the notes being arpeggiated. */
-    strcpy(line, lane_long[lane]); strcat(line, " ");
-    lane_value(lane, arp.lane[lane][cursor], tmp); strcat(line, tmp);
-    text(6, 178, line, 1, lane_color[lane]);
+    unsigned shown = shown_lane();
+    strcpy(line, lane_long[shown]); strcat(line, " ");
+    lane_value(shown, arp.lane[shown][cursor], tmp); strcat(line, tmp);
+    text(6, 178, line, 1, lane_color[shown]);
     unsigned n; const uint8_t *notes = sa_notes(&arp, &n);
     line[0] = 0;
     for (unsigned i = 0; i < n && i < 3; ++i) { note_name(notes[i], tmp); strcat(line, tmp); strcat(line, " "); }
@@ -323,15 +333,16 @@ static void screen_update(uint32_t now)
     if (notice && (int32_t)(now - notice_until) >= 0) notice = NULL;
     /* Everything shown on screen, so a change marks the screen dirty. */
     struct { unsigned page, lane, cursor, step_keys, sound, ports, tempo, play, notes_n;
-             uint8_t notes[SA_HELD]; const char *notice; uint8_t settings[12]; int16_t lanes[SA_LANES][SA_STEPS]; } v;
+             uint8_t notes[SA_HELD]; const char *notice; uint8_t settings[14]; int16_t lanes[SA_LANES][SA_STEPS]; } v;
     memset(&v, 0, sizeof v);
     v.page = page; v.lane = lane; v.cursor = cursor; v.step_keys = step_keys; v.sound = sound;
     v.ports = out_ports; v.tempo = sa_tempo(&arp) | (arp.external << 16);
     v.play = arp.running | (arp.running ? (unsigned)arp.play_step << 1 : 0);
     unsigned n; const uint8_t *notes = sa_notes(&arp, &n);
     v.notes_n = n; memcpy(v.notes, notes, n); v.notice = notice;
-    uint8_t s[12] = {arp.length, arp.rate, arp.dir, arp.range, arp.swing, arp.latch, arp.out_channel,
-                     arp.in_channel, arp.clock_source, arp.clock_out, (uint8_t)arp.bpm, (uint8_t)(arp.bpm >> 8)};
+    uint8_t s[14] = {arp.length, arp.rate, arp.dir, arp.range, arp.swing, arp.latch, arp.out_channel,
+                     arp.in_channel, arp.clock_source, arp.clock_out, (uint8_t)arp.bpm, (uint8_t)(arp.bpm >> 8),
+                     arp.cc_number, arp.cc_enabled};
     memcpy(v.settings, s, sizeof s); memcpy(v.lanes, arp.lane, sizeof v.lanes);
     uint32_t h = hash(2166136261U, &v, sizeof v);
     if (h != view_hash) { view_hash = h; dirty = (1U << BANDS) - 1U; }
@@ -369,7 +380,7 @@ static void leds(uint32_t now)
         if (changed & (1U << key)) fm1_led_set(key + 14, (bits >> key) & 1U);
     led_cache = bits;
     bits = (arp.running << PLAY) | (arp.latch << ARP) | (step_keys << SEQ) | ((page == PAGE_STEPS) << HOME)
-         | ((page == PAGE_ARP) << EDIT) | ((page == PAGE_CLOCK) << GLO) | ((page == PAGE_MIDI) << SCL)
+         | ((page == PAGE_ARP) << EDIT) | ((page == PAGE_CLOCK) << GLO) | ((page == PAGE_MIDI) << SCL) | ((page == PAGE_CC) << LFO)
          | ((!step_keys && octave < 0) << OCT_DOWN) | ((!step_keys && octave > 0) << OCT_UP);
     changed = bits ^ button_led_cache;
     for (unsigned b = 0; b < 14; ++b)
@@ -421,6 +432,11 @@ static void edit_value(const int16_t *k, uint32_t now)
         if (k[2]) { if (arp.running && arp.clock_out && k[2] < 0) sa_out(&arp, 0xfc, 0, 0, 1); arp.clock_out = k[2] > 0; }
         if (k[3]) sa_set_latch(&arp, k[3] > 0);
         break;
+    case PAGE_CC:
+        if (k[0]) arp.cc_number = (uint8_t)bump(arp.cc_number, k[0], 1, 0, 127);
+        if (k[1]) { arp.cc_enabled = k[1] > 0; arp.cc_last = 0xff; }
+        if (k[2]) arp.lane[SA_CC][cursor] = (int16_t)bump(arp.lane[SA_CC][cursor], k[2], 1, 0, 127);
+        break;
     default:
         if (k[0]) { sa_all_off(&arp); arp.out_channel = (uint8_t)sa_clamp(arp.out_channel + k[0], 0, 15); }
         if (k[1]) arp.in_channel = (uint8_t)sa_clamp(arp.in_channel + k[1], 0, 16);
@@ -446,6 +462,7 @@ static void apply_controls(const struct fm1_controls *c, uint32_t now)
     if (pressed & BUTTON(EDIT)) page = PAGE_ARP;
     if (pressed & BUTTON(GLO)) page = PAGE_CLOCK;
     if (pressed & BUTTON(SCL)) page = PAGE_MIDI;
+    if (pressed & BUTTON(LFO)) { page = PAGE_CC; lane = SA_CC; }
     if (pressed & BUTTON(REC)) { sa_lane_randomize(&arp, lane); page = PAGE_STEPS; say("LANE RANDOMIZED", now); }
     if (pressed & BUTTON(FX)) { sa_lane_reset(&arp, lane); page = PAGE_STEPS; say("LANE RESET", now); }
     if (pressed & BUTTON(SAVE)) say("SAVING COMES IN A LATER VERSION", now);

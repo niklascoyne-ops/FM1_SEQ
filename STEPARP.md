@@ -21,14 +21,14 @@ so you can always flash back to the official firmware from the workbench.
 | Control | What it does |
 |---|---|
 | Keys | Hold notes to arpeggiate (starts automatically) |
-| SELECT encoder | Page: 1 STEPS, 2 ARP, 3 CLOCK, 4 MIDI |
+| SELECT encoder | Page: 1 STEPS, 2 ARP, 3 CLOCK, 4 MIDI, 5 CC |
 | K1–K4 | The four values at the bottom of the screen |
 | The other two encoders | Move the step cursor |
 | PLAY | Start/stop (internal clock) |
 | ARP | Latch on/off: notes keep playing after you let go |
 | SEQ | Keys mode: NOTES (play chords) or STEPS (white keys toggle steps 1–16) |
 | OCT− / OCT+ | Keyboard octave; in STEPS mode, previous/next lane |
-| HOME / EDIT / GLO / SCL | Jump to STEPS / ARP / CLOCK / MIDI page |
+| HOME / EDIT / GLO / SCL / LFO | Jump to STEPS / ARP / CLOCK / MIDI / CC page |
 | REC | Randomize the current lane |
 | FX | Reset the current lane |
 | MASTER | Volume of the FM-1's own sound (if SOUND is on) |
@@ -36,13 +36,17 @@ so you can always flash back to the official firmware from the workbench.
 ### Pages
 
 - **STEPS:** LANE, STEP, VALUE, LENGTH (1–16). Lanes per step: ON, VELOCITY,
-  GATE (5–200%), CHANCE (0–100%), TRANSPOSE (±24), OCTAVE (±3), RATCHET (×1–4).
+  GATE (5–200%), CHANCE (0–100%), TRANSPOSE (±24), OCTAVE (±3), RATCHET (×1–4),
+  CC (0–127).
 - **ARP:** RATE (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32), DIRECTION (UP, DOWN, UPDN,
   DNUP, RAND, PLAY = as played, CHRD = whole chord), OCTAVES (1–4), SWING (50–75%).
 - **CLOCK:** BPM (30–300), SOURCE (AUTO/INT/EXT), CLK OUT (send MIDI clock), LATCH.
   AUTO follows a DAW's MIDI clock when it is running, otherwise uses the internal tempo.
 - **MIDI:** OUT CH (1–16), IN CH (ALL or 1–16), PORTS (USB/BLE/both), SOUND
   (also play the FM-1's own FM sound on track 1).
+- **CC:** CC NUM (which controller, default 74), SEND (on/off), VALUE (this step).
+  The CC lane sends its value on every step, also on rests, on the OUT channel;
+  repeated values are skipped.
 
 ## Build in the cloud (GitHub, no Windows needed)
 
