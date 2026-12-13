@@ -481,9 +481,19 @@ static void apply_controls(const struct fm1_controls *c, uint32_t now)
     edit_value(e + 2, now);
 }
 
+/* The firmware checks require the full BLE MIDI host API to stay linked
+ * (the original panel used it for pairing). STEP ARP keeps these references
+ * so the linker does not drop them; they are never called from here. */
+static void *volatile ble_keep[] = {
+    (void *)fm1_ble_scan, (void *)fm1_ble_connect, (void *)fm1_ble_disconnect,
+    (void *)fm1_ble_forget_bonds, (void *)fm1_ble_get_device, (void *)fm1_ble_get_status,
+    (void *)fm1_ble_set_role, (void *)fm1_bluetooth_configure, (void *)fm1_bluetooth_get_status};
+static void *volatile ble_sink;
+
 /* ---- Entry points called by the FM1 runtime ----------------------------- */
 void groove_screen_init(void)
 {
+    ble_sink = ble_keep[(fm1_millis() & 0x7fffffffU) % (sizeof ble_keep / sizeof ble_keep[0])];
     sa_init(&arp);
     arp.rng ^= fm1_millis() * 2654435761U;
     page = PAGE_STEPS; lane = SA_VEL; cursor = 0; step_keys = 0; sound = 0; octave = 0;
