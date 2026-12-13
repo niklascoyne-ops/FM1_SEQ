@@ -1,0 +1,33 @@
+# Builds the STEP ARP firmware in the cloud. Download the .fwsc from the run's
+# "Artifacts" section (Actions tab -> latest run).
+name: Build STEP ARP firmware
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install JieLi Linux toolchain
+        run: |
+          mkdir -p ~/.jieli
+          curl -fL --retry 3 https://pkgman.jieliapp.com/s/linux-toolchain | tar -xJ -C ~/.jieli
+          bash tools/linux-toolchain.sh ~/.jieli ~/fm1-toolchain
+      - name: Build firmware
+        shell: pwsh
+        run: |
+          $env:FM1_LINUX_TOOLCHAIN = '1'
+          $env:FM1_PI32_TOOLCHAIN = "$HOME/fm1-toolchain"
+          ./tools/Build-Linux.ps1 -FirmwareOnly
+      - name: Upload firmware
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: steparp-firmware
+          if-no-files-found: warn
+          path: |
+            build/dx7/generated/*.fwsc
+            build/dx7/*.json
+            build/dx7/sdk.map
