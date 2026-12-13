@@ -451,7 +451,7 @@ try {
             build_id=$buildIdentity; sha256=(Hash $packageFile); bytes=$packageBytes.Length;
             loader_sha256=(Hash (Join-Path $sdk 'tools/pack/ota.bin')); hardware_validated=$false;
             data=[Convert]::ToBase64String($packageBytes);stock=$stock} | ConvertTo-Json -Depth 4 -Compress
-        $web = & (Join-Path $root 'tools/Build-Web.ps1') -PackageJson $webPackage -SourceUrl $SourceUrl
+        $web = & (Join-Path $root 'tools/Build-Web-Linux.ps1') -PackageJson $webPackage -SourceUrl $SourceUrl
         Write-Text (Join-Path $build 'web-package-report.json') (@{integrated=$true; firmware_sha256=(Hash $packageFile);
             web_sha256=$web.sha256; release_version=$releaseVersion; build_id=$buildIdentity; simulator_sha256=$web.simulator_sha256;
             simulator_source_sha256=$web.simulator_source_sha256; simulator_bytes=$web.simulator_bytes;
