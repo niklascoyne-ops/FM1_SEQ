@@ -1,6 +1,6 @@
 # STEP ARP for the M-VAVE FM-1
 
-A standalone MIDI step arpeggiator firmware, built on FM1 Open V14.
+A standalone MIDI step arpeggiator firmware, built on FM1 Open V14, with 8 tracks.
 Hold a chord on the keys (or send MIDI notes in); STEP ARP plays it through a
 16-step pattern and sends the notes out over USB (and BLE) MIDI.
 
@@ -16,6 +16,18 @@ Hold a chord on the keys (or send MIDI notes in); STEP ARP plays it through a
 Everything else (firmware update, workbench transfer, Bluetooth) is untouched,
 so you can always flash back to the official firmware from the workbench.
 
+## Tracks
+
+There are 8 tracks running in sync. Each has its own step pattern, rate,
+direction, octaves, swing, length, latch, CC lane, mute and MIDI output channel
+(track N sends on channel N by default). MIDI notes coming in on channel 1–8 go
+to track 1–8; the FM-1's keys play the selected track. Tempo, clock source,
+clock out, ports and SOUND are shared. With SOUND on, track N plays the FM-1's
+own track N.
+
+Tip: in Ableton, avoid sending the FM-1's output straight back into it
+(MIDI feedback loop).
+
 ## Controls
 
 | Control | What it does |
@@ -23,7 +35,9 @@ so you can always flash back to the official firmware from the workbench.
 | Keys | Hold notes to arpeggiate (starts automatically) |
 | SELECT encoder | Page: 1 STEPS, 2 ARP, 3 CLOCK, 4 MIDI, 5 CC, 6 KEYS |
 | K1–K4 | The four values at the bottom of the screen |
-| The other two encoders | Move the step cursor |
+| Left free encoder (PRESETS) | Select track 1–8 |
+| Other free encoder (ALGORITHM) | Move the step cursor |
+| SAVE | Mute/unmute the selected track |
 | PLAY | Start/stop (internal clock) |
 | ARP | Latch on/off: notes keep playing after you let go |
 | SEQ | Keys mode: NOTES (play chords) or STEPS (white keys toggle steps 1–16) |
@@ -42,7 +56,7 @@ so you can always flash back to the official firmware from the workbench.
   DNUP, RAND, PLAY = as played, CHRD = whole chord), OCTAVES (1–4), SWING (50–75%).
 - **CLOCK:** BPM (30–300), SOURCE (AUTO/INT/EXT), CLK OUT (send MIDI clock), LATCH.
   AUTO follows a DAW's MIDI clock when it is running, otherwise uses the internal tempo.
-- **MIDI:** OUT CH (1–16), IN CH (ALL or 1–16), PORTS (USB/BLE/both), SOUND
+- **MIDI:** OUT CH (1–16), MUTE, PORTS (USB/BLE/both), SOUND
   (also play the FM-1's own FM sound on track 1).
 - **CC:** CC NUM (which controller, default 74), SEND (on/off), VALUE (this step).
   The CC lane sends its value on every step, also on rests, on the OUT channel;

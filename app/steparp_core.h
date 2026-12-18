@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { SA_STEPS = 16, SA_HELD = 16, SA_QUEUE = 96 };
+enum { SA_STEPS = 16, SA_HELD = 16, SA_QUEUE = 64 };
 enum { SA_ON, SA_VEL, SA_GATE, SA_CHANCE, SA_TRANS, SA_OCT, SA_RATCH, SA_CC, SA_LANES };
 enum { SA_UP, SA_DOWN, SA_UPDOWN, SA_DOWNUP, SA_RANDOM, SA_PLAYED, SA_CHORD, SA_DIRS };
 enum { SA_RATE_4, SA_RATE_8, SA_RATE_8T, SA_RATE_16, SA_RATE_16T, SA_RATE_32, SA_RATES };
@@ -35,7 +35,7 @@ struct steparp {
     uint8_t held[SA_HELD], held_n;
     uint8_t latched[SA_HELD], latched_n;
     /* Transport. */
-    uint8_t running, external, auto_started, play_step, flash;
+    uint8_t running, external, auto_started, play_step, flash, muted;
     uint32_t boundaries, pos, clocks;
     uint32_t next_ms, next_frac;      /* internal clock: next step boundary */
     uint32_t out_next_ms, out_frac;   /* MIDI clock output */
@@ -196,7 +196,7 @@ static void sa_play_step(struct steparp *a, unsigned index, uint32_t due)
     a->play_step = (uint8_t)index;
     a->flash = 1;
     /* The CC lane runs on every step, also rests, like a modulation lane. */
-    if (a->cc_enabled) {
+    if (a->cc_enabled && !a->muted) {
         uint8_t value = (uint8_t)a->lane[SA_CC][index];
         if (value != a->cc_last) {
             sa_out(a, (uint8_t)(0xb0 | a->out_channel), a->cc_number, value, 3);
@@ -211,6 +211,7 @@ static void sa_play_step(struct steparp *a, unsigned index, uint32_t due)
     if (chance < 100 && (int)(sa_random(a) % 100) >= chance) return;
     uint8_t notes[SA_HELD];
     unsigned count = sa_pick(a, notes);
+    if (a->muted) return; /* muted: keep the pattern moving, play nothing */
     int offset = a->lane[SA_TRANS][index] + 12 * a->lane[SA_OCT][index];
     unsigned ratchets = (unsigned)a->lane[SA_RATCH][index];
     uint32_t step_ms = (sa_step_us(a) + 500U) / 1000U;
@@ -271,24 +272,26 @@ static void sa_note_in(struct steparp *a, unsigned on, unsigned note, uint32_t n
         if (sa_find(a->held, a->held_n, note) < 0 && a->held_n < SA_HELD) a->held[a->held_n++] = (uint8_t)note;
         if (sa_find(a->latched, a->latched_n, note) < 0 && a->latched_n < SA_HELD)
             a->latched[a->latched_n++] = (uint8_t)note;
-        /* With the internal clock, playing a key starts the arp. */
-        if (!a->running && !sa_use_external(a)) sa_start(a, now, 1);
     } else {
         sa_remove(a->held, &a->held_n, note);
-        if (!a->held_n && !a->latch && a->running && a->auto_started) sa_stop(a);
     }
+    (void)now; /* starting and stopping is done by the caller for all tracks */
 }
 static void sa_set_latch(struct steparp *a, unsigned on)
 {
     a->latch = (uint8_t)on;
     if (on) { memcpy(a->latched, a->held, a->held_n); a->latched_n = a->held_n; }
-    else if (!a->held_n && a->running && a->auto_started) sa_stop(a);
 }
 static void sa_panic(struct steparp *a)
 {
     a->held_n = a->latched_n = 0;
     sa_stop(a);
-    for (unsigned c = 0; c < 16; ++c) sa_out(a, (uint8_t)(0xb0 | c), 123, 0, 3);
+    sa_out(a, (uint8_t)(0xb0 | a->out_channel), 123, 0, 3);
+}
+static void sa_set_mute(struct steparp *a, unsigned on)
+{
+    a->muted = (uint8_t)on;
+    if (on) { a->queued = 0; for (unsigned n = 0; n < 128; ++n) sa_note_off_now(a, n); }
 }
 
 /* Realtime MIDI input (clock, start, stop). */

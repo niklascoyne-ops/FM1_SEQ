@@ -4,10 +4,14 @@
  * Hold notes on the keys (or send MIDI notes in); the arp plays them through
  * a 16-step pattern and sends the result out over USB/BLE MIDI.
  *
+ * 8 tracks: each has its own pattern, settings, MIDI channel and mute.
+ * MIDI notes on channel 1-8 go to track 1-8; the keys play the selected track.
+ *
  * Controls
  *   SELECT encoder     page: STEPS / ARP / CLOCK / MIDI / CC / KEYS
  *   K1..K4             the four values shown at the bottom of the screen
- *   other 2 encoders   move the step cursor
+ *   left encoder       select track 1-8 (the other free encoder moves the step cursor)
+ *   SAVE               mute/unmute the selected track
  *   PLAY               start/stop (internal clock); playing a key also starts it
  *   ARP                latch on/off
  *   SEQ                keys mode: NOTES (play chords) / STEPS (white keys = steps 1-16)
@@ -39,7 +43,12 @@ static const char *const clock_names[3] = {"AUTO", "INT", "EXT"};
 static const char *const page_names[PAGES] = {"1/6 STEPS", "2/6 ARP", "3/6 CLOCK", "4/6 MIDI", "5/6 CC", "6/6 KEYS"};
 static const uint8_t white_keys[16] = {0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26};
 
-static struct steparp arp;
+enum { TRACKS = 8 };
+static struct steparp tracks[TRACKS];
+static unsigned cur; /* selected track */
+#define arp (tracks[cur])
+static unsigned clock_out_setting;
+static uint8_t key_track[27];
 static unsigned page, lane = SA_VEL, cursor, step_keys, sound, out_ports;
 enum { KEY_LOW_DEFAULT = 48, KEY_COUNT = 27 }; /* 48 = C2 in Ableton's naming */
 static int key_low = KEY_LOW_DEFAULT;
@@ -48,6 +57,7 @@ static uint32_t previous_buttons, previous_keys, led_cache, button_led_cache;
 static const char *notice;
 static uint32_t notice_until;
 
+static void note_in(unsigned t, unsigned on, unsigned note, uint32_t now);
 /* ---- MIDI input: routing task -> control task ---------------------------- */
 enum { IN_QUEUE = 128 };
 static struct { volatile unsigned read, write; uint32_t data[IN_QUEUE], time[IN_QUEUE]; } input;
@@ -79,15 +89,21 @@ static void input_drain(uint32_t now)
         input.read = r + 1U;
         uint8_t status = (uint8_t)d, d1 = (uint8_t)(d >> 8), d2 = (uint8_t)(d >> 16);
         if (status >= 0xf8 || status == 0xf2) {
-            if (status == 0xff) sa_panic(&arp);
-            else sa_realtime(&arp, status, t);
+            for (unsigned i = 0; i < TRACKS; ++i) {
+                if (status == 0xff) sa_panic(&tracks[i]);
+                else sa_realtime(&tracks[i], status, t);
+            }
             continue;
         }
         unsigned type = status & 0xf0U, channel = status & 15U;
-        if (arp.in_channel && channel + 1U != arp.in_channel) continue;
-        if (type == 0x90 && d2) sa_note_in(&arp, 1, d1, now);
-        else if (type == 0x80 || type == 0x90) sa_note_in(&arp, 0, d1, now);
-        else if (type == 0xb0 && (d1 == 120 || d1 == 123)) { arp.held_n = arp.latched_n = 0; sa_stop(&arp); }
+        /* Channel 1-8 -> track 1-8; other channels play the selected track. */
+        unsigned track = channel < TRACKS ? channel : cur;
+        if (type == 0x90 && d2) note_in(track, 1, d1, now);
+        else if (type == 0x80 || type == 0x90) note_in(track, 0, d1, now);
+        else if (type == 0xb0 && (d1 == 120 || d1 == 123)) {
+            tracks[track].held_n = tracks[track].latched_n = 0;
+            sa_all_off(&tracks[track]);
+        }
     }
 }
 
@@ -101,7 +117,7 @@ static void sa_out(struct steparp *a, uint8_t status, uint8_t d1, uint8_t d2, un
     /* Optional: also play the FM-1's own sound (track 1, MIDI channel 1). */
     unsigned kind = status & 0xf0U;
     if (sound && (kind == 0x80 || kind == 0x90 || (kind == 0xb0 && d1 == 123))) {
-        uint8_t local[3] = {(uint8_t)(status & 0xf0U), d1, d2};
+        uint8_t local[3] = {status, d1, d2}; /* channel N plays FM-1 track N */
         (void)fm1_midi_post(local, bytes);
     }
     unsigned ports = out_ports & fm1_midi_output_ports();
@@ -130,9 +146,32 @@ static void output_drain(void)
         ++out_read;
     }
 }
+/* ---- Shared transport for all tracks ------------------------------------ */
+static unsigned transport_running(void) { return tracks[0].running; }
+static unsigned transport_external(void) { return tracks[0].external; }
+static void all_start(uint32_t now, unsigned automatic)
+{
+    for (unsigned t = 0; t < TRACKS; ++t) {
+        tracks[t].clock_out = (uint8_t)(t == 0 && clock_out_setting);
+        sa_start(&tracks[t], now, automatic);
+    }
+}
+static void all_stop(void) { for (unsigned t = 0; t < TRACKS; ++t) sa_stop(&tracks[t]); }
+static unsigned track_has_notes(const struct steparp *a) { unsigned n; (void)sa_notes(a, &n); return n != 0; }
+/* Notes in for one track. With the internal clock the first note starts all
+ * tracks; when no track has notes left, an automatic start stops again. */
+static void note_in(unsigned t, unsigned on, unsigned note, uint32_t now)
+{
+    sa_note_in(&tracks[t], on, note, now);
+    if (on && !transport_running() && !sa_use_external(&tracks[0])) all_start(now, 1);
+    if (!on && transport_running() && tracks[0].auto_started) {
+        for (unsigned i = 0; i < TRACKS; ++i) if (track_has_notes(&tracks[i])) return;
+        all_stop();
+    }
+}
 static void set_ports(unsigned ports)
 {
-    sa_all_off(&arp);
+    for (unsigned t = 0; t < TRACKS; ++t) sa_all_off(&tracks[t]);
     output_drain();
     out_ports = ports;
 }
@@ -251,7 +290,7 @@ static void footer(void)
     case PAGE_CLOCK:
         decimal(v[0], arp.bpm);
         knob(0, "BPM", v[0], ACCENT); knob(1, "SOURCE", clock_names[arp.clock_source], lane_color[2]);
-        knob(2, "CLK OUT", arp.clock_out ? "ON" : "OFF", lane_color[4]); knob(3, "LATCH", arp.latch ? "ON" : "OFF", AMBER);
+        knob(2, "CLK OUT", clock_out_setting ? "ON" : "OFF", lane_color[4]); knob(3, "LATCH", arp.latch ? "ON" : "OFF", AMBER);
         break;
     case PAGE_KEYS:
         note_name((unsigned)key_low, v[0]); decimal(v[1], key_low);
@@ -267,8 +306,7 @@ static void footer(void)
         break;
     default:
         decimal(v[0], arp.out_channel + 1);
-        if (arp.in_channel) decimal(v[1], arp.in_channel); else strcpy(v[1], "ALL");
-        knob(0, "OUT CH", v[0], ACCENT); knob(1, "IN CH", v[1], lane_color[2]);
+        knob(0, "OUT CH", v[0], ACCENT); knob(1, "MUTE", arp.muted ? "ON" : "OFF", lane_color[2]);
         knob(2, "PORTS", ports_name(out_ports), lane_color[4]); knob(3, "SOUND", sound ? "ON" : "OFF", AMBER);
         break;
     }
@@ -311,10 +349,20 @@ static void render_band(void)
     unsigned w = text_width(tmp, 2);
     text(234 - w - 24, 4, tmp, 2, TEXT);
     text(234 - 18, 11, arp.external ? "EXT" : "BPM", 1, arp.external ? GREEN : DIM);
-    text(6, 26, page_names[page], 1, TEXT);
-    text(110, 26, arp.running ? "PLAY" : "STOP", 1, arp.running ? GREEN : DIM);
-    text(146, 26, arp.latch ? "LATCH" : "", 1, AMBER);
-    text(190, 26, step_keys ? "K:STEP" : "K:NOTE", 1, step_keys ? AMBER : DIM);
+    /* Track strip: selected track highlighted, muted tracks dim, a green
+     * dot when a track has notes to play. */
+    for (unsigned t = 0; t < TRACKS; ++t) {
+        unsigned x = 6 + t * 12;
+        char name[2] = {(char)('1' + t), 0};
+        uint16_t bg = t == cur ? ACCENT : PANEL;
+        fill(x, 24, 10, 11, bg);
+        text(x + 2, 26, name, 1, t == cur ? BACK : (tracks[t].muted ? DIM : TEXT));
+        if (track_has_notes(&tracks[t]) && !tracks[t].muted) fill(x + 3, 36, 4, 2, GREEN);
+    }
+    text(106, 26, page_names[page] + 4, 1, TEXT);
+    text(154, 26, arp.muted ? "MUTE" : arp.running ? "PLAY" : "STOP", 1, arp.muted ? AMBER : arp.running ? GREEN : DIM);
+    text(184, 26, arp.latch ? "L" : "", 1, AMBER);
+    text(196, 26, step_keys ? "K:STP" : "K:NTE", 1, step_keys ? AMBER : DIM);
     grid();
     /* Info line: current lane/step and the notes being arpeggiated. */
     unsigned shown = shown_lane();
@@ -340,9 +388,11 @@ static void screen_update(uint32_t now)
 {
     if (notice && (int32_t)(now - notice_until) >= 0) notice = NULL;
     /* Everything shown on screen, so a change marks the screen dirty. */
-    struct { unsigned page, lane, cursor, step_keys, sound, ports, tempo, play, notes_n; int key_low;
+    struct { unsigned page, lane, cursor, step_keys, sound, ports, tempo, play, notes_n, cur, strip; int key_low;
              uint8_t notes[SA_HELD]; const char *notice; uint8_t settings[14]; int16_t lanes[SA_LANES][SA_STEPS]; } v;
     memset(&v, 0, sizeof v);
+    v.cur = cur; v.strip = clock_out_setting << 16;
+    for (unsigned t = 0; t < TRACKS; ++t) v.strip |= (tracks[t].muted | (track_has_notes(&tracks[t]) << 1)) << (2 * t);
     v.key_low = key_low; v.page = page; v.lane = lane; v.cursor = cursor; v.step_keys = step_keys; v.sound = sound;
     v.ports = out_ports; v.tempo = sa_tempo(&arp) | (arp.external << 16);
     v.play = arp.running | (arp.running ? (unsigned)arp.play_step << 1 : 0);
@@ -433,12 +483,20 @@ static void edit_value(const int16_t *k, uint32_t now)
         if (k[3]) arp.swing = (uint8_t)sa_clamp(arp.swing + k[3], 50, 75);
         break;
     case PAGE_CLOCK:
-        if (k[0]) {
-            arp.bpm = (uint16_t)bump(arp.bpm, k[0], 1, 30, 300);
-            if (arp.external) say("EXTERNAL CLOCK - SET TEMPO IN DAW", now);
+        if (k[0]) { /* tempo and clock source are shared by all tracks */
+            uint16_t bpm = (uint16_t)bump(arp.bpm, k[0], 1, 30, 300);
+            for (unsigned t = 0; t < TRACKS; ++t) tracks[t].bpm = bpm;
+            if (transport_external()) say("EXTERNAL CLOCK - SET TEMPO IN DAW", now);
         }
-        if (k[1]) arp.clock_source = (uint8_t)sa_clamp(arp.clock_source + k[1], 0, 2);
-        if (k[2]) { if (arp.running && arp.clock_out && k[2] < 0) sa_out(&arp, 0xfc, 0, 0, 1); arp.clock_out = k[2] > 0; }
+        if (k[1]) {
+            uint8_t source = (uint8_t)sa_clamp(arp.clock_source + k[1], 0, 2);
+            for (unsigned t = 0; t < TRACKS; ++t) tracks[t].clock_source = source;
+        }
+        if (k[2]) {
+            if (transport_running() && tracks[0].clock_out && k[2] < 0) sa_out(&tracks[0], 0xfc, 0, 0, 1);
+            clock_out_setting = k[2] > 0;
+            tracks[0].clock_out = (uint8_t)clock_out_setting;
+        }
         if (k[3]) sa_set_latch(&arp, k[3] > 0);
         break;
     case PAGE_KEYS:
@@ -453,9 +511,9 @@ static void edit_value(const int16_t *k, uint32_t now)
         break;
     default:
         if (k[0]) { sa_all_off(&arp); arp.out_channel = (uint8_t)sa_clamp(arp.out_channel + k[0], 0, 15); }
-        if (k[1]) arp.in_channel = (uint8_t)sa_clamp(arp.in_channel + k[1], 0, 16);
+        if (k[1]) sa_set_mute(&arp, k[1] > 0);
         if (k[2]) set_ports(next_ports(out_ports, k[2]));
-        if (k[3]) { sa_all_off(&arp); sound = k[3] > 0; }
+        if (k[3]) { for (unsigned t = 0; t < TRACKS; ++t) sa_all_off(&tracks[t]); sound = k[3] > 0; }
         break;
     }
 }
@@ -466,9 +524,9 @@ static void apply_controls(const struct fm1_controls *c, uint32_t now)
     previous_buttons = c->buttons; previous_keys = c->keys;
 
     if (pressed & BUTTON(PLAY)) {
-        if (arp.external) say("EXTERNAL CLOCK - START FROM DAW", now);
-        else if (arp.running) sa_stop(&arp);
-        else sa_start(&arp, now, 0);
+        if (transport_external()) say("EXTERNAL CLOCK - START FROM DAW", now);
+        else if (transport_running()) all_stop();
+        else all_start(now, 0);
     }
     if (pressed & BUTTON(ARP)) { sa_set_latch(&arp, !arp.latch); say(arp.latch ? "LATCH ON" : "LATCH OFF", now); }
     if (pressed & BUTTON(SEQ)) { step_keys = !step_keys; say(step_keys ? "KEYS: STEPS 1-16" : "KEYS: PLAY NOTES", now); }
@@ -480,7 +538,7 @@ static void apply_controls(const struct fm1_controls *c, uint32_t now)
     if (pressed & BUTTON(ENV)) page = PAGE_KEYS;
     if (pressed & BUTTON(REC)) { sa_lane_randomize(&arp, lane); page = PAGE_STEPS; say("LANE RANDOMIZED", now); }
     if (pressed & BUTTON(FX)) { sa_lane_reset(&arp, lane); page = PAGE_STEPS; say("LANE RESET", now); }
-    if (pressed & BUTTON(SAVE)) say("SAVING COMES IN A LATER VERSION", now);
+    if (pressed & BUTTON(SAVE)) { sa_set_mute(&arp, !arp.muted); say(arp.muted ? "TRACK MUTED" : "TRACK UNMUTED", now); }
     int oct = (int)((pressed >> OCT_UP) & 1U) - (int)((pressed >> OCT_DOWN) & 1U);
     if (oct) {
         if (step_keys) { lane = (unsigned)sa_clamp((int)lane + oct, 0, SA_LANES - 1); page = PAGE_STEPS; }
@@ -490,7 +548,7 @@ static void apply_controls(const struct fm1_controls *c, uint32_t now)
     /* Keys. Releases always use the note that was pressed. */
     for (unsigned key = 0; key < 27; ++key) {
         uint32_t bit = 1U << key;
-        if ((up & bit) && key_note[key] != 0xff) { sa_note_in(&arp, 0, key_note[key], now); key_note[key] = 0xff; }
+        if ((up & bit) && key_note[key] != 0xff) { note_in(key_track[key], 0, key_note[key], now); key_note[key] = 0xff; }
         if (!(down & bit)) continue;
         if (step_keys) {
             for (unsigned i = 0; i < 16; ++i) if (white_keys[i] == key) {
@@ -501,15 +559,16 @@ static void apply_controls(const struct fm1_controls *c, uint32_t now)
         } else {
             int note = sa_clamp(key_low + (int)key, 0, 127);
             key_note[key] = (uint8_t)note;
-            sa_note_in(&arp, 1, (unsigned)note, now);
+            key_track[key] = (uint8_t)cur;
+            note_in(cur, 1, (unsigned)note, now);
         }
     }
 
     /* Encoders: [1] = SELECT (page), [2..5] = K1..K4, [0] and [6] = step cursor. */
     const int16_t *e = c->encoders;
     if (e[1]) page = (unsigned)sa_clamp((int)page + e[1], 0, PAGES - 1);
-    int move = e[0] + e[6];
-    if (move) cursor = (unsigned)sa_clamp((int)cursor + move, 0, SA_STEPS - 1);
+    if (e[0]) cur = (unsigned)sa_clamp((int)cur + e[0], 0, TRACKS - 1);
+    if (e[6]) cursor = (unsigned)sa_clamp((int)cursor + e[6], 0, SA_STEPS - 1);
     edit_value(e + 2, now);
 }
 
@@ -526,8 +585,12 @@ static void *volatile ble_sink;
 void groove_screen_init(void)
 {
     ble_sink = ble_keep[(fm1_millis() & 0x7fffffffU) % (sizeof ble_keep / sizeof ble_keep[0])];
-    sa_init(&arp);
-    arp.rng ^= fm1_millis() * 2654435761U;
+    for (unsigned t = 0; t < TRACKS; ++t) {
+        sa_init(&tracks[t]);
+        tracks[t].out_channel = (uint8_t)t; /* track N sends on MIDI channel N */
+        tracks[t].rng ^= (fm1_millis() + t * 7919U) * 2654435761U;
+    }
+    cur = 0; clock_out_setting = 0;
     page = PAGE_STEPS; lane = SA_VEL; cursor = 0; step_keys = 0; sound = 0; key_low = KEY_LOW_DEFAULT;
     unsigned available = fm1_midi_output_ports();
     out_ports = (available & (1U << FM1_MIDI_USB)) ? (1U << FM1_MIDI_USB) : available;
@@ -552,21 +615,21 @@ void groove_screen_control(void)
     (void)groove_master_update(controls.knob); /* MASTER still sets the FM-1's own volume */
     input_drain(now);
     apply_controls(&controls, now);
-    sa_poll(&arp, now);
+    for (unsigned t = 0; t < TRACKS; ++t) sa_poll(&tracks[t], now);
     output_drain();
     leds(now);
     screen_update(now);
     /* Timing work again after drawing, so a band render never delays a step much. */
     now = fm1_millis();
-    sa_poll(&arp, now);
+    for (unsigned t = 0; t < TRACKS; ++t) sa_poll(&tracks[t], now);
     output_drain();
 }
 /* Start/stop from the workbench (MIDI Machine Control). */
 void groove_screen_mmc(unsigned command)
 {
     uint32_t now = fm1_millis();
-    if ((command == 1 || command == 9) && arp.running && !arp.external) sa_stop(&arp);
-    else if ((command == 2 || command == 3 || command == 6) && !arp.running && !arp.external) sa_start(&arp, now, 0);
+    if ((command == 1 || command == 9) && transport_running() && !transport_external()) all_stop();
+    else if ((command == 2 || command == 3 || command == 6) && !transport_running() && !transport_external()) all_start(now, 0);
 }
 void groove_screen_tap(uint32_t now) { (void)now; }
 
