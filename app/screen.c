@@ -8,9 +8,10 @@
  * MIDI notes on channel 1-8 go to track 1-8; the keys play the selected track.
  *
  * Controls
- *   SELECT encoder     page: STEPS / ARP / CLOCK / MIDI / CC / KEYS
+ *   ALGORITHM encoder  page: STEPS / ARP / CLOCK / MIDI / CC / KEYS
  *   K1..K4             the four values shown at the bottom of the screen
- *   left encoder       select track 1-8 (the other free encoder moves the step cursor)
+ *   SELECT encoder     select track 1-8
+ *   PRESETS encoder    move the step cursor
  *   SAVE               mute/unmute the selected track
  *   PLAY               start/stop (internal clock); playing a key also starts it
  *   ARP                latch on/off
@@ -564,7 +565,7 @@ static void apply_controls(const struct fm1_controls *c, uint32_t now)
         }
     }
 
-    /* Encoders: [1] = SELECT (page), [2..5] = K1..K4, [0] and [6] = step cursor. */
+    /* Encoders: [0] = SELECT (track), [1] = ALGORITHM (page), [2..5] = K1..K4, [6] = PRESETS (step). */
     const int16_t *e = c->encoders;
     if (e[1]) page = (unsigned)sa_clamp((int)page + e[1], 0, PAGES - 1);
     if (e[0]) cur = (unsigned)sa_clamp((int)cur + e[0], 0, TRACKS - 1);

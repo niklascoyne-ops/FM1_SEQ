@@ -33,10 +33,10 @@ Tip: in Ableton, avoid sending the FM-1's output straight back into it
 | Control | What it does |
 |---|---|
 | Keys | Hold notes to arpeggiate (starts automatically) |
-| SELECT encoder | Page: 1 STEPS, 2 ARP, 3 CLOCK, 4 MIDI, 5 CC, 6 KEYS |
+| ALGORITHM encoder | Page: 1 STEPS, 2 ARP, 3 CLOCK, 4 MIDI, 5 CC, 6 KEYS |
 | K1–K4 | The four values at the bottom of the screen |
-| Left free encoder (PRESETS) | Select track 1–8 |
-| Other free encoder (ALGORITHM) | Move the step cursor |
+| SELECT encoder | Select track 1–8 |
+| PRESETS encoder | Move the step cursor |
 | SAVE | Mute/unmute the selected track |
 | PLAY | Start/stop (internal clock) |
 | ARP | Latch on/off: notes keep playing after you let go |
